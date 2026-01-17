@@ -1,0 +1,525 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { 
+  Play, 
+  Upload, 
+  Search, 
+  Menu, 
+  X, 
+  Moon, 
+  Sun, 
+  Eye, 
+  Clock, 
+  MoreVertical, 
+  Home, 
+  TrendingUp, 
+  Video,
+  Loader2,
+  Share2,
+  ThumbsUp
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  addDoc, 
+  updateDoc, 
+  onSnapshot, 
+  increment,
+  serverTimestamp 
+} from 'firebase/firestore';
+import { 
+  getStorage, 
+  ref, 
+  uploadBytesResumable, 
+  getDownloadURL 
+} from 'firebase/storage';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const storage = getStorage(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Helper Components & Functions ---
+
+// Format numbers (e.g., 1.2K views)
+const formatViews = (num) => {
+  if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
+  if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+  return num;
+};
+
+// Format date (Time ago)
+const timeAgo = (date) => {
+  if (!date) return 'Just now';
+  const seconds = Math.floor((new Date() - date) / 1000);
+  let interval = seconds / 31536000;
+  if (interval > 1) return Math.floor(interval) + " years ago";
+  interval = seconds / 2592000;
+  if (interval > 1) return Math.floor(interval) + " months ago";
+  interval = seconds / 86400;
+  if (interval > 1) return Math.floor(interval) + " days ago";
+  interval = seconds / 3600;
+  if (interval > 1) return Math.floor(interval) + " hours ago";
+  interval = seconds / 60;
+  if (interval > 1) return Math.floor(interval) + " minutes ago";
+  return "Just now";
+};
+
+export default function ViralVideoIndia() {
+  // --- State ---
+  const [user, setUser] = useState(null);
+  const [videos, setVideos] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
+  const [view, setView] = useState('home'); // 'home', 'watch', 'upload' (modal handled separately)
+  const [activeVideo, setActiveVideo] = useState(null);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false); // Mobile sidebar
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // --- Auth & Data Fetching ---
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+
+    return () => unsubscribeAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    // RULE 1: Strict path usage
+    const videosRef = collection(db, 'artifacts', appId, 'public', 'data', 'videos');
+    
+    // RULE 2: No complex queries. Fetch all and sort in memory.
+    const unsubscribeData = onSnapshot(videosRef, (snapshot) => {
+      const videoList = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+        // Convert Timestamp to JS Date for sorting
+        createdAt: doc.data().createdAt?.toDate() || new Date()
+      }));
+      setVideos(videoList);
+      setLoading(false);
+    }, (error) => {
+      console.error("Error fetching videos:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribeData();
+  }, [user]);
+
+  // --- Derived State (Sorting) ---
+  const filteredVideos = useMemo(() => {
+    return videos.filter(v => v.title.toLowerCase().includes(searchTerm.toLowerCase()));
+  }, [videos, searchTerm]);
+
+  const latestVideos = useMemo(() => {
+    return [...filteredVideos].sort((a, b) => b.createdAt - a.createdAt);
+  }, [filteredVideos]);
+
+  const trendingVideos = useMemo(() => {
+    return [...filteredVideos].sort((a, b) => (b.views || 0) - (a.views || 0));
+  }, [filteredVideos]);
+
+  // --- Actions ---
+
+  const handleVideoClick = async (video) => {
+    setActiveVideo(video);
+    setView('watch');
+    window.scrollTo(0, 0);
+
+    // Increment View Count (Once per session per video)
+    const sessionKey = `viewed_${video.id}`;
+    if (!sessionStorage.getItem(sessionKey)) {
+      try {
+        const videoRef = doc(db, 'artifacts', appId, 'public', 'data', 'videos', video.id);
+        await updateDoc(videoRef, {
+          views: increment(1)
+        });
+        sessionStorage.setItem(sessionKey, 'true');
+      } catch (err) {
+        console.error("Failed to increment view count", err);
+      }
+    }
+  };
+
+  const toggleTheme = () => {
+    setDarkMode(!darkMode);
+  };
+
+  return (
+    <div className={`min-h-screen font-sans transition-colors duration-200 ${darkMode ? 'bg-slate-900 text-white' : 'bg-gray-50 text-gray-900'}`}>
+      
+      {/* --- Navigation Bar --- */}
+      <nav className={`fixed top-0 left-0 right-0 z-50 px-4 h-16 flex items-center justify-between border-b ${darkMode ? 'bg-slate-900 border-slate-700' : 'bg-white border-gray-200'}`}>
+        <div className="flex items-center gap-4">
+          <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-slate-800 md:hidden">
+            <Menu size={24} />
+          </button>
+          <div 
+            className="flex items-center gap-2 cursor-pointer" 
+            onClick={() => { setView('home'); setActiveVideo(null); }}
+          >
+            <div className="w-8 h-8 bg-red-600 rounded-lg flex items-center justify-center text-white">
+              <Play fill="currentColor" size={16} />
+            </div>
+            <span className="font-bold text-xl hidden sm:block tracking-tight">ViralVideo<span className="text-red-600">India</span></span>
+          </div>
+        </div>
+
+        <div className="flex-1 max-w-xl mx-4 hidden md:flex">
+          <div className="relative w-full">
+            <input 
+              type="text" 
+              placeholder="Search videos..." 
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className={`w-full pl-10 pr-4 py-2 rounded-full border focus:outline-none focus:ring-2 focus:ring-red-500 ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-gray-100 border-gray-300 text-gray-900'}`}
+            />
+            <Search className="absolute left-3 top-2.5 text-gray-400" size={20} />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 sm:gap-4">
+          <button onClick={() => setShowUploadModal(true)} className="flex items-center gap-2 px-3 py-2 rounded-full hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors">
+            <Upload size={24} className="text-red-600" />
+            <span className="hidden sm:inline font-medium">Upload</span>
+          </button>
+          <button onClick={toggleTheme} className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-slate-800">
+            {darkMode ? <Sun size={24} /> : <Moon size={24} />}
+          </button>
+          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-500 to-red-600 flex items-center justify-center text-white font-bold text-sm">
+             IN
+          </div>
+        </div>
+      </nav>
+
+      {/* --- Sidebar & Main Content Wrapper --- */}
+      <div className="pt-16 flex">
+        
+        {/* Sidebar (Desktop) */}
+        <aside className={`fixed left-0 top-16 bottom-0 w-64 p-4 border-r hidden md:block overflow-y-auto ${darkMode ? 'bg-slate-900 border-slate-700' : 'bg-white border-gray-200'}`}>
+          <SidebarContent view={view} setView={setView} darkMode={darkMode} />
+        </aside>
+
+        {/* Mobile Sidebar (Drawer) */}
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex">
+            <div className="absolute inset-0 bg-black/50" onClick={() => setSidebarOpen(false)} />
+            <div className={`relative w-64 h-full p-4 shadow-xl ${darkMode ? 'bg-slate-900' : 'bg-white'}`}>
+              <div className="flex items-center justify-between mb-6">
+                <span className="font-bold text-xl">Menu</span>
+                <button onClick={() => setSidebarOpen(false)}><X size={24} /></button>
+              </div>
+              <SidebarContent view={view} setView={(v) => { setView(v); setSidebarOpen(false); }} darkMode={darkMode} />
+            </div>
+          </div>
+        )}
+
+        {/* Main Content Area */}
+        <main className={`flex-1 min-h-[calc(100vh-64px)] md:ml-64 p-4 sm:p-6 ${darkMode ? 'bg-slate-900' : 'bg-gray-50'}`}>
+          
+          {loading ? (
+            <div className="flex flex-col items-center justify-center h-96">
+              <Loader2 className="animate-spin text-red-600 mb-4" size={48} />
+              <p className="text-lg font-medium animate-pulse">Loading amazing videos...</p>
+            </div>
+          ) : view === 'home' ? (
+            <HomeView 
+              latestVideos={latestVideos} 
+              trendingVideos={trendingVideos} 
+              onVideoClick={handleVideoClick} 
+              darkMode={darkMode}
+            />
+          ) : view === 'watch' && activeVideo ? (
+            <WatchView 
+              video={activeVideo} 
+              relatedVideos={latestVideos.filter(v => v.id !== activeVideo.id)}
+              onVideoClick={handleVideoClick}
+              darkMode={darkMode}
+            />
+          ) : null}
+
+        </main>
+      </div>
+
+      {/* Upload Modal */}
+      {showUploadModal && (
+        <UploadModal 
+          onClose={() => setShowUploadModal(false)} 
+          darkMode={darkMode} 
+          user={user}
+        />
+      )}
+
+    </div>
+  );
+}
+
+// --- Sub-Components ---
+
+function SidebarContent({ view, setView, darkMode }) {
+  const MenuItem = ({ icon: Icon, label, activeKey }) => (
+    <button 
+      onClick={() => setView('home')} // For this demo, most links go home. In real app, they'd filter.
+      className={`w-full flex items-center gap-4 px-3 py-3 rounded-lg mb-1 transition-colors ${view === 'home' && label === 'Home' ? 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400 font-semibold' : 'hover:bg-gray-100 dark:hover:bg-slate-800'}`}
+    >
+      <Icon size={20} />
+      <span>{label}</span>
+    </button>
+  );
+
+  return (
+    <div className="flex flex-col h-full">
+      <MenuItem icon={Home} label="Home" activeKey="home" />
+      <MenuItem icon={TrendingUp} label="Trending" activeKey="trending" />
+      <div className={`my-4 border-t ${darkMode ? 'border-slate-700' : 'border-gray-200'}`} />
+      <h3 className="px-3 mb-2 text-sm font-semibold text-gray-500 uppercase">Library</h3>
+      <MenuItem icon={Video} label="Your Videos" />
+      <MenuItem icon={Clock} label="History" />
+      <MenuItem icon={ThumbsUp} label="Liked Videos" />
+      
+      <div className="mt-auto pt-6 px-3">
+        <p className="text-xs text-gray-500">© 2024 ViralVideoIndia</p>
+        <p className="text-xs text-gray-500 mt-1">Made with ❤️ in India</p>
+      </div>
+    </div>
+  );
+}
+
+function HomeView({ latestVideos, trendingVideos, onVideoClick, darkMode }) {
+  return (
+    <div className="max-w-7xl mx-auto space-y-8">
+      
+      {/* Trending Section */}
+      <section>
+        <div className="flex items-center gap-2 mb-4">
+          <TrendingUp className="text-red-600" />
+          <h2 className="text-xl font-bold">Desi Trending</h2>
+        </div>
+        {trendingVideos.length === 0 ? (
+           <EmptyState />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+            {trendingVideos.slice(0, 4).map(video => (
+              <VideoCard key={video.id} video={video} onClick={() => onVideoClick(video)} darkMode={darkMode} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Latest Section */}
+      <section>
+        <div className="flex items-center gap-2 mb-4">
+          <Clock className="text-red-600" />
+          <h2 className="text-xl font-bold">Fresh Arrivals</h2>
+        </div>
+         {latestVideos.length === 0 ? (
+           <EmptyState />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+            {latestVideos.map(video => (
+              <VideoCard key={video.id} video={video} onClick={() => onVideoClick(video)} darkMode={darkMode} />
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function VideoCard({ video, onClick, darkMode }) {
+  return (
+    <div className="group cursor-pointer flex flex-col gap-2" onClick={onClick}>
+      <div className="relative aspect-video rounded-xl overflow-hidden bg-gray-200 dark:bg-slate-800">
+        <img 
+          src={video.thumbnailUrl || "https://placehold.co/600x400/1a1a1a/ffffff?text=No+Thumbnail"} 
+          alt={video.title} 
+          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+        />
+        <div className="absolute bottom-2 right-2 bg-black/80 text-white text-xs px-1.5 py-0.5 rounded font-medium">
+          Video
+        </div>
+      </div>
+      <div className="flex gap-3 items-start mt-1">
+        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-purple-500 to-indigo-600 flex-shrink-0" />
+        <div className="flex-1 min-w-0">
+          <h3 className={`font-semibold text-sm sm:text-base line-clamp-2 leading-tight ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+            {video.title}
+          </h3>
+          <p className="text-xs sm:text-sm text-gray-500 mt-1 hover:text-gray-700 dark:hover:text-gray-300">
+             User Upload • {formatViews(video.views || 0)} views • {timeAgo(video.createdAt)}
+          </p>
+        </div>
+        <button className="opacity-0 group-hover:opacity-100 transition-opacity p-1">
+          <MoreVertical size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function WatchView({ video, relatedVideos, onVideoClick, darkMode }) {
+  if (!video) return null;
+
+  return (
+    <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Left Column: Player & Info */}
+      <div className="lg:col-span-2 space-y-4">
+        {/* Player Container */}
+        <div className="aspect-video bg-black rounded-xl overflow-hidden shadow-lg relative group">
+           <video 
+             src={video.videoUrl} 
+             controls 
+             autoPlay 
+             className="w-full h-full"
+             poster={video.thumbnailUrl}
+           />
+        </div>
+
+        {/* Info */}
+        <div className="space-y-3">
+          <h1 className="text-xl sm:text-2xl font-bold line-clamp-2">{video.title}</h1>
+          
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-gray-200 dark:border-slate-700">
+            <div className="flex items-center gap-3">
+               <div className="w-10 h-10 rounded-full bg-indigo-600 flex items-center justify-center text-white font-bold">
+                 V
+               </div>
+               <div>
+                 <p className="font-semibold text-sm">Viral User</p>
+                 <p className="text-xs text-gray-500">1.2M subscribers</p>
+               </div>
+               <button className="ml-4 px-4 py-2 bg-black dark:bg-white text-white dark:text-black rounded-full text-sm font-bold hover:opacity-80 transition-opacity">
+                 Subscribe
+               </button>
+            </div>
+            
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              <div className={`flex items-center gap-2 px-4 py-2 rounded-full ${darkMode ? 'bg-slate-800' : 'bg-gray-100'}`}>
+                <ThumbsUp size={18} />
+                <span className="text-sm font-medium">12K</span>
+                <span className="mx-1">|</span>
+                <span className="text-sm font-medium rotate-180"><ThumbsUp size={18} /></span>
+              </div>
+              <button className={`flex items-center gap-2 px-4 py-2 rounded-full ${darkMode ? 'bg-slate-800' : 'bg-gray-100'}`}>
+                <Share2 size={18} />
+                <span className="text-sm font-medium">Share</span>
+              </button>
+            </div>
+          </div>
+
+          <div className={`p-4 rounded-xl ${darkMode ? 'bg-slate-800' : 'bg-gray-100'}`}>
+             <div className="flex gap-2 text-sm font-bold mb-2">
+               <span>{formatViews(video.views || 0)} views</span>
+               <span>•</span>
+               <span>{timeAgo(video.createdAt)}</span>
+             </div>
+             <p className="text-sm whitespace-pre-wrap leading-relaxed">
+               {video.description || "No description provided for this video."}
+             </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Right Column: Suggested Videos */}
+      <div className="space-y-4">
+        <h3 className="font-bold text-lg">Next Up</h3>
+        <div className="flex flex-col gap-3">
+          {relatedVideos.map(related => (
+            <div 
+              key={related.id} 
+              className="flex gap-2 cursor-pointer group" 
+              onClick={() => onVideoClick(related)}
+            >
+              <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-gray-200 flex-shrink-0">
+                <img 
+                  src={related.thumbnailUrl || "https://placehold.co/400x225/1a1a1a/ffffff?text=Video"} 
+                  alt={related.title} 
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="flex flex-col min-w-0">
+                <h4 className="font-semibold text-sm line-clamp-2 leading-tight mb-1 group-hover:text-red-600 transition-colors">
+                  {related.title}
+                </h4>
+                <p className="text-xs text-gray-500">Viral User</p>
+                <div className="text-xs text-gray-500 mt-0.5">
+                  {formatViews(related.views || 0)} views • {timeAgo(related.createdAt)}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UploadModal({ onClose, darkMode, user }) {
+  const [file, setFile] = useState(null);
+  const [thumbFile, setThumbFile] = useState(null);
+  const [title, setTitle] = useState('');
+  const [desc, setDesc] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  const handleUpload = async (e) => {
+    e.preventDefault();
+    if (!file || !title || !user) return;
+
+    setUploading(true);
+
+    try {
+      // 1. Upload Video
+      const videoRef = ref(storage, `videos/${user.uid}/${Date.now()}_${file.name}`);
+      const uploadTask = uploadBytesResumable(videoRef, file);
+
+      uploadTask.on('state_changed', 
+        (snapshot) => {
+          const p = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+          setProgress(p);
+        }, 
+        (error) => {
+          console.error("Upload failed", error);
+          setUploading(false);
+        }, 
+        async () => {
+          // Upload Complete
+          const videoUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          
+          let thumbnailUrl = '';
+          if (thumbFile) {
+             const thumbRef = ref(storage, `thumbnails/${user.uid}/${Date.now()}_${thumbFile.name}`);
+             const thumbTask = await uploadBytesResumable(thumbRef, thumbFile);
+             thumbnailUrl = await getDownloadURL(thumbTask.ref);
+          }
+
+          // 2. Save Metadata
+          await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'videos'), {
+            title,
+            description: desc,
+            videoUrl,
+            thumbnailUrl,
+            views: 0
